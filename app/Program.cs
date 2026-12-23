@@ -1,4 +1,4 @@
-// Simple Translate: loader window, tray icon, global hotkey and popup.
+// Simple Translate: loader window and the popup that translates copied text.
 using System;
 using System.Drawing;
 using System.IO;
@@ -11,7 +11,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Simple Translate")]
 [assembly: AssemblyProduct("Simple Translate")]
-[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.2.0.0")]
 
 namespace SimpleTranslate
 {
@@ -36,8 +36,17 @@ namespace SimpleTranslate
 
     static class Ui
     {
-        public static readonly string[] Names = { "중국어 간체", "일본어", "중국어 번체", "영어", "한국어" };
-        public static readonly string[] Targets = { "Simplified Chinese", "Japanese", "Traditional Chinese", "English", "Korean" };
+        public static readonly string[] Names = { "자동 (한국어 ↔ 외국어)", "중국어 간체", "일본어", "중국어 번체", "영어", "한국어" };
+        static readonly string[] Targets = { null, "Simplified Chinese", "Japanese", "Traditional Chinese", "English", "Korean" };
+
+        // Automatic: Korean goes to Simplified Chinese, everything else to Korean.
+        public static string Target(int index, string text)
+        {
+            return Targets[index] ?? (MostlyKorean(text) ? "Simplified Chinese" : "Korean");
+        }
+
+        // The icon build.cmd puts into the exe.
+        public static readonly Icon AppIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
         public static TextBox Box(bool readOnly)
         {
@@ -59,83 +68,88 @@ namespace SimpleTranslate
 
     class MainForm : Form
     {
-        const int HotkeyId = 1;
-        [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+        [DllImport("user32.dll")] static extern bool AddClipboardFormatListener(IntPtr window);
+
+        enum State { Idle, Downloading, Loading, Loaded }
 
         readonly Label status = new Label { AutoSize = true, Margin = new Padding(3, 8, 3, 8) };
+        readonly ComboBox model = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
         readonly Button download = new Button { Text = "모델 내려받기", AutoSize = true };
         readonly CheckBox explainer = new CheckBox { Text = "상세 풀이 모델도 받기 (3.35GB)", AutoSize = true };
         readonly RadioButton cpu = new RadioButton { Text = "CPU", AutoSize = true, Checked = true };
         readonly RadioButton gpu = new RadioButton { Text = "GPU", AutoSize = true };
         readonly Button load = new Button { Text = "모델 로드", AutoSize = true };
         readonly Button unload = new Button { Text = "언로드", AutoSize = true };
+        readonly CheckBox watch = new CheckBox { Text = "복사하면 팝업으로 자동 번역", AutoSize = true, Checked = true };
         readonly TextBox input = Ui.Box(false);
-        readonly TextBox output = Ui.Box(true);
-        readonly ComboBox target = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
+        readonly ComboBox target = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
         readonly Button translate = new Button { Text = "번역", AutoSize = true };
-        readonly NotifyIcon tray = new NotifyIcon { Text = "Simple Translate", Icon = SystemIcons.Application, Visible = true };
+        readonly Label hint = new Label { AutoSize = true, ForeColor = Color.DarkOrange };
+        readonly TextBox output = Ui.Box(true);
         readonly PopupForm popup = new PopupForm();
-        bool busy;
+        readonly System.Windows.Forms.Timer watchdog = new System.Windows.Forms.Timer { Interval = 1000 };
+        readonly System.Windows.Forms.Timer copied = new System.Windows.Forms.Timer { Interval = 150 };
+        State state;
 
         public MainForm()
         {
             Text = "Simple Translate";
             Font = new Font("Malgun Gothic", 9.5f);
             AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(560, 520);
-            Icon = SystemIcons.Application;
+            ClientSize = new Size(560, 540);
+            Icon = Ui.AppIcon;
 
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(10) };
             layout.Controls.Add(status);
+            layout.Controls.Add(Row(new Label { Text = "번역 모델", AutoSize = true, Margin = new Padding(3, 6, 3, 0) }, model));
             layout.Controls.Add(Row(download, explainer));
             layout.Controls.Add(Row(cpu, gpu, load, unload));
+            layout.Controls.Add(watch);
             layout.Controls.Add(input);
             layout.Controls.Add(Row(target, translate));
+            layout.Controls.Add(hint);
             layout.Controls.Add(output);
-            layout.Controls.Add(new Label { AutoSize = true, Text = "문장을 복사한 뒤 Ctrl+Alt+T를 누르면 팝업으로 번역합니다." });
-            for (var i = 0; i < layout.Controls.Count; i++)
-                layout.RowStyles.Add(i == 3 || i == 5 ? new RowStyle(SizeType.Percent, 50) : new RowStyle(SizeType.AutoSize));
+            foreach (Control row in layout.Controls)
+                layout.RowStyles.Add(row is TextBox ? new RowStyle(SizeType.Percent, 50) : new RowStyle(SizeType.AutoSize));
             Controls.Add(layout);
 
+            model.Items.AddRange(new object[] { "Hy-MT3 1.8B (번체 권장)", "Gemma 4 E2B (번역 + 상세 풀이)" });
+            model.SelectedIndex = 0;
             target.Items.AddRange(Ui.Names);
             target.SelectedIndex = 0;
 
-            download.Click += async (s, e) => await Run(async () =>
-                await Files.DownloadMissing(explainer.Checked, text => status.Text = text));
-            load.Click += async (s, e) =>
+            download.Click += async (s, e) => await Download();
+            load.Click += async (s, e) => await LoadModel();
+            unload.Click += (s, e) => { Engine.Unload(); Set(State.Idle); };
+            model.SelectedIndexChanged += async (s, e) => await SelectionChanged();
+            gpu.CheckedChanged += async (s, e) => await SelectionChanged();
+            explainer.CheckedChanged += (s, e) => Set(state);
+            target.SelectedIndexChanged += (s, e) => ShowHint();
+            translate.Click += async (s, e) => await Translate();
+            watch.CheckedChanged += (s, e) =>
             {
-                unload.Enabled = true;
-                await Run(async () => { status.Text = "모델을 불러오는 중…"; await Engine.Load(gpu.Checked); });
+                if (!watch.Checked) popup.Hide();
+                else if (state == State.Loaded) popup.TranslateClipboard();
             };
-            unload.Click += (s, e) => { Engine.Unload(); Refresh_(); };
-            explainer.CheckedChanged += (s, e) => Refresh_();
-            translate.Click += async (s, e) =>
-            {
-                if (input.Text.Trim().Length == 0) return;
-                if (!Engine.Translator.Loaded) { output.Text = "먼저 모델을 로드해 주세요."; return; }
-                translate.Enabled = false;
-                output.Text = "번역 중…";
-                try { output.Text = Ui.Lines(await Engine.Translate(input.Text.Trim(), Ui.Targets[target.SelectedIndex])); }
-                catch (Exception ex) { output.Text = "번역하지 못했습니다. " + ex.Message; }
-                translate.Enabled = true;
-            };
+            popup.Dismissed += () => watch.Checked = false;
 
-            var menu = new ContextMenuStrip();
-            menu.Items.Add("열기", null, (s, e) => Restore());
-            menu.Items.Add("복사한 문장 번역 (Ctrl+Alt+T)", null, (s, e) => popup.TranslateClipboard());
-            menu.Items.Add("종료", null, (s, e) => Close());
-            tray.ContextMenuStrip = menu;
-            tray.DoubleClick += (s, e) => Restore();
-            Resize += (s, e) => { if (WindowState == FormWindowState.Minimized) Hide(); };
-            FormClosed += (s, e) => { tray.Visible = false; Engine.Unload(); };
-            Shown += (s, e) =>
+            copied.Tick += (s, e) => // programs often write the clipboard several times per copy
             {
-                // MOD_CONTROL | MOD_ALT, 'T'
-                if (!RegisterHotKey(Handle, HotkeyId, 0x0002 | 0x0001, (uint)Keys.T))
-                    MessageBox.Show(this, "Ctrl+Alt+T를 다른 프로그램이 사용 중입니다. 트레이 메뉴로 번역할 수 있습니다.", Text);
+                copied.Stop();
+                if (watch.Checked && state == State.Loaded) popup.TranslateClipboard();
             };
-            Refresh_();
+            watchdog.Tick += (s, e) =>
+            {
+                if (state != State.Loaded || Engine.Translator.Loaded) return;
+                Engine.Unload();
+                Set(State.Idle, "모델 서버가 종료되었습니다. 다시 로드해 주세요.");
+            };
+            watchdog.Start();
+            FormClosed += (s, e) => Engine.Unload();
+            Set(State.Idle);
         }
+
+        bool Gemma { get { return model.SelectedIndex == 1; } }
 
         static FlowLayoutPanel Row(params Control[] controls)
         {
@@ -144,44 +158,88 @@ namespace SimpleTranslate
             return row;
         }
 
-        // Runs a long task with the buttons locked and reports failures in a dialog.
-        async Task Run(Func<Task> work)
+        // The only place that enables or disables controls: everything follows from the state.
+        void Set(State next, string message = null)
         {
-            busy = true;
-            download.Enabled = load.Enabled = false;
-            try { await work(); }
+            state = next;
+            var idle = state == State.Idle;
+            var ready = Files.Ready(Gemma);
+            var hasExplainer = File.Exists(Files.Explainer.Path);
+            model.Enabled = cpu.Enabled = gpu.Enabled = idle || state == State.Loaded;
+            download.Enabled = idle && (!ready || (explainer.Checked && !hasExplainer));
+            explainer.Enabled = idle && !Gemma && !hasExplainer;
+            load.Enabled = idle && ready;
+            unload.Enabled = state == State.Loading || state == State.Loaded;
+            translate.Enabled = state == State.Loaded;
+            status.Text = message ??
+                (state == State.Loading ? "모델을 불러오는 중…"
+                : state == State.Loaded ? "로드됨 (" + (gpu.Checked ? "GPU" : "CPU") + ")" + (Engine.CanExplain ? " · 상세 풀이 사용 가능" : "")
+                : ready ? "모델이 준비되었습니다. 로드해 주세요."
+                : "먼저 모델을 내려받아 주세요. (" + (Gemma ? "약 3.4GB" : "약 1.4GB") + ")");
+            ShowHint();
+        }
+
+        void ShowHint()
+        {
+            hint.Text = Gemma && target.SelectedIndex == 3 ? "중국어 번체는 Hy-MT3를 권장합니다." : "";
+        }
+
+        async Task Download()
+        {
+            Set(State.Downloading, "내려받는 중…");
+            string error = null;
+            try { await Files.DownloadMissing(Gemma, explainer.Checked, text => status.Text = text); }
+            catch (Exception ex) { error = "내려받지 못했습니다. " + ex.Message; }
+            if (!IsDisposed) Set(State.Idle, error);
+        }
+
+        async Task LoadModel()
+        {
+            Set(State.Loading);
+            try { await Engine.Load(Gemma, gpu.Checked); }
+            catch (OperationCanceledException) { return; } // unloaded meanwhile; the unload already set the state
             catch (Exception ex)
             {
                 Engine.Unload();
-                if (!IsDisposed) MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Set(State.Idle, "로드하지 못했습니다. " + ex.Message);
+                return;
             }
-            busy = false;
-            if (!IsDisposed) Refresh_();
+            Set(State.Loaded);
+            if (watch.Checked) popup.TranslateClipboard();
         }
 
-        void Refresh_()
+        // Choosing another model or device while one is loaded switches to it.
+        async Task SelectionChanged()
         {
-            var loaded = Engine.Translator.Loaded;
-            var missing = !Files.Ready || (explainer.Checked && !File.Exists(Files.Explainer.Path));
-            download.Enabled = !busy && missing;
-            explainer.Enabled = !File.Exists(Files.Explainer.Path);
-            load.Enabled = !busy && Files.Ready;
-            unload.Enabled = loaded;
-            status.Text = loaded
-                ? "로드됨 (" + (gpu.Checked ? "GPU" : "CPU") + ")" + (Engine.Explainer.Loaded ? " · 상세 풀이 사용 가능" : "")
-                : Files.Ready ? "모델이 준비되었습니다. 로드해 주세요." : "먼저 모델을 내려받아 주세요. (약 1.4GB)";
+            if (state == State.Loaded)
+            {
+                Engine.Unload();
+                if (Files.Ready(Gemma)) { await LoadModel(); return; }
+                Set(State.Idle);
+            }
+            else Set(state);
         }
 
-        void Restore()
+        async Task Translate()
         {
-            Show();
-            WindowState = FormWindowState.Normal;
-            Activate();
+            var text = input.Text.Trim();
+            if (text.Length == 0) { output.Text = "번역할 글을 위 칸에 입력해 주세요."; return; }
+            translate.Enabled = false;
+            output.Text = "번역 중…";
+            try { output.Text = Ui.Lines(await Engine.Translate(text, Ui.Target(target.SelectedIndex, text), CancellationToken.None)); }
+            catch (Exception ex) { output.Text = "번역하지 못했습니다. " + ex.Message; }
+            translate.Enabled = state == State.Loaded;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            AddClipboardFormatListener(Handle);
         }
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == 0x0312 && m.WParam.ToInt32() == HotkeyId) popup.TranslateClipboard(); // WM_HOTKEY
+            if (m.Msg == 0x031D) { copied.Stop(); copied.Start(); } // WM_CLIPBOARDUPDATE
             base.WndProc(ref m);
         }
     }
@@ -189,10 +247,15 @@ namespace SimpleTranslate
     // Small always-on-top window: copied text, its meaning, then a word-by-word explanation.
     class PopupForm : Form
     {
+        [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
         readonly TextBox source = Ui.Box(true);
         readonly TextBox meaning = Ui.Box(true);
         readonly TextBox detail = Ui.Box(true);
-        int request;
+        CancellationTokenSource current = new CancellationTokenSource();
+
+        public event Action Dismissed = delegate { }; // closed by the user
 
         public PopupForm()
         {
@@ -200,13 +263,18 @@ namespace SimpleTranslate
             Font = new Font("Malgun Gothic", 10f);
             AutoScaleMode = AutoScaleMode.Font;
             ClientSize = new Size(440, 420);
-            TopMost = true;
             ShowInTaskbar = false;
             FormBorderStyle = FormBorderStyle.SizableToolWindow;
             StartPosition = FormStartPosition.Manual;
-            KeyPreview = true;
-            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Hide(); };
-            FormClosing += (s, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
+            var area = Screen.PrimaryScreen.WorkingArea;
+            Location = new Point(area.Right - Width - 16, area.Bottom - Height - 16);
+            FormClosing += (s, e) =>
+            {
+                if (e.CloseReason != CloseReason.UserClosing) return;
+                e.Cancel = true;
+                Hide();
+                Dismissed();
+            };
 
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(6) };
             foreach (var percent in new[] { 20, 25, 55 }) layout.RowStyles.Add(new RowStyle(SizeType.Percent, percent));
@@ -217,47 +285,62 @@ namespace SimpleTranslate
             Controls.Add(layout);
         }
 
+        // Appear above other windows without taking the keyboard from the program in use.
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get { var p = base.CreateParams; p.ExStyle |= 0x00000008; return p; } // WS_EX_TOPMOST
+        }
+
+        static bool CopiedHere()
+        {
+            uint process;
+            GetWindowThreadProcessId(GetClipboardOwner(), out process);
+            return process == System.Diagnostics.Process.GetCurrentProcess().Id;
+        }
+
         public async void TranslateClipboard()
         {
-            var id = ++request; // a newer request makes older answers stale
-            var text = "";
-            try { text = Clipboard.GetText().Trim(); }
-            catch (ExternalException) { } // another program holds the clipboard
-
-            if (!Visible)
-            {
-                var area = Screen.FromPoint(Cursor.Position).WorkingArea;
-                Location = new Point(Math.Max(area.Left, Math.Min(Cursor.Position.X, area.Right - Width)),
-                                     Math.Max(area.Top, Math.Min(Cursor.Position.Y, area.Bottom - Height)));
-                Show();
-            }
-            Activate();
-            source.Text = Ui.Lines(text);
-            meaning.Text = detail.Text = "";
-            if (text.Length == 0) { meaning.Text = "복사한 글이 없습니다."; return; }
-            if (text.Length > 2000) { meaning.Text = "팝업은 2,000자까지 번역합니다."; return; }
-            if (!Engine.Translator.Loaded) { meaning.Text = "먼저 모델을 로드해 주세요."; return; }
-
+            if (Visible && CopiedHere()) return; // copying a result out of this program
+            string text;
             try
             {
-                var korean = Ui.MostlyKorean(text);
-                meaning.Text = "번역 중…";
-                var result = await Engine.Translate(text, korean ? "Simplified Chinese" : "Korean");
-                if (id != request) return;
+                // Password managers mark what clipboard tools should leave alone.
+                if (Clipboard.ContainsData("ExcludeClipboardContentFromMonitorProcessing")) return;
+                text = Clipboard.GetText().Trim();
+            }
+            catch (ExternalException) { return; } // another program holds the clipboard
+
+            if (!Visible) Show();
+            if (text.Length == 0)
+            {
+                if (source.Text.Length == 0) meaning.Text = "문장을 복사하면 여기에 번역합니다.";
+                return;
+            }
+            current.Cancel(); // only the latest copy matters
+            var cancel = (current = new CancellationTokenSource()).Token;
+            source.Text = Ui.Lines(text);
+            detail.Text = "";
+            if (text.Length > 2000) { meaning.Text = "팝업은 2,000자까지 번역합니다."; return; }
+
+            meaning.Text = "번역 중…";
+            var box = meaning;
+            try
+            {
+                var target = Ui.Target(0, text);
+                var result = await Engine.Translate(text, target, cancel);
+                if (cancel.IsCancellationRequested) return;
                 meaning.Text = Ui.Lines(result);
-                if (!Engine.Explainer.Loaded)
-                {
-                    detail.Text = "상세 풀이를 보려면 '상세 풀이 모델'을 받은 뒤 다시 로드해 주세요.";
-                    return;
-                }
+                box = detail;
+                if (!Engine.CanExplain) { detail.Text = "상세 풀이는 '상세 풀이 모델'을 받은 뒤 다시 로드하면 나옵니다."; return; }
                 detail.Text = "풀이 중…";
                 // Explain the foreign side: the copied text, or its translation when Korean was copied.
-                var explanation = await Engine.Explain(korean ? result : text);
-                if (id == request) detail.Text = Ui.Lines(explanation);
+                var explanation = await Engine.Explain(target == "Korean" ? text : result, cancel);
+                if (!cancel.IsCancellationRequested) detail.Text = Ui.Lines(explanation);
             }
             catch (Exception ex)
             {
-                if (id == request) detail.Text = "번역하지 못했습니다. " + ex.Message;
+                if (!cancel.IsCancellationRequested) box.Text = "번역하지 못했습니다. " + ex.Message;
             }
         }
     }

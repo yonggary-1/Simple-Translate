@@ -13,9 +13,9 @@ Simple Translate는 일상의 글을 온라인 서비스에 보내지 않고 내
 ## 설치와 사용
 
 1. `Simple-Translate.exe`를 전용 폴더에 둡니다. 내려받는 파일은 그 옆의 `bin`, `models`에 저장됩니다.
-2. 실행한 뒤 **모델 내려받기**를 누르고, CPU 또는 GPU를 골라 **모델 로드**를 누릅니다.
-3. 문장을 복사하고 **Ctrl+Alt+T**를 누릅니다. 항상 위에 있는 팝업에 복사한 문장, 뜻, 그리고 상세 풀이 모델이 있으면 단어별 풀이가 나옵니다. 한국어는 중국어 간체로, 그 밖의 언어는 한국어로 번역합니다.
-4. **언로드**를 누르거나 창을 닫으면 메모리가 해제됩니다. 최소화하면 트레이에 남습니다.
+2. 실행한 뒤 번역 모델을 고릅니다. **Hy-MT3 1.8B**(작음, 중국어 번체에 권장) 또는 **Gemma 4 E2B**(3.35GB, 모델 하나로 번역과 풀이). 그다음 **모델 내려받기**를 누르고, CPU 또는 GPU를 골라 **모델 로드**를 누릅니다.
+3. 항상 위에 있는 작은 팝업이 뜹니다. 어느 프로그램에서든 글을 복사하면 자동으로 번역해 복사한 문장, 뜻, 그리고 상세 풀이 모델이 있으면 단어별 풀이를 보여 줍니다. 한국어는 중국어 간체로, 그 밖의 언어는 한국어로 번역합니다. 끄려면 팝업을 닫거나 **복사하면 팝업으로 자동 번역**을 해제합니다.
+4. 기본 창에서 직접 입력한 글도 번역할 수 있습니다. 로드된 상태에서 모델이나 CPU/GPU를 바꾸면 바로 전환됩니다. **언로드**를 누르거나 창을 닫으면 메모리가 해제됩니다.
 
 상세 풀이 모델은 선택 사항입니다. **상세 풀이 모델도 받기**를 체크해 내려받은 뒤 다시 로드합니다. 풀이는 모델이 생성한 것이라 틀릴 수 있습니다.
 
@@ -31,4 +31,4 @@ Simple Translate는 일상의 글을 온라인 서비스에 보내지 않고 내
 
 ## 라이선스
 
-Simple Translate의 라이선스는 아직 정하지 않았습니다. 내려받는 구성 요소는 각자의 라이선스를 따릅니다: [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT), [Hy-MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) (Apache 2.0), [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf) (Apache 2.0).
+Simple Translate는 MIT 라이선스로 배포합니다(`LICENSE` 참고). 내려받는 구성 요소는 각자의 라이선스를 따릅니다: [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT), [Hy-MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) (Apache 2.0), [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf) (Apache 2.0).
