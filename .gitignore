@@ -1,0 +1,5 @@
+/dist/
+/bin/
+/models/
+*.part
+*.log

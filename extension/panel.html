@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>번역 패널</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; font: 14px/1.5 "Segoe UI", "Malgun Gothic", sans-serif; }
+  header, footer { padding: 8px 10px; }
+  header { display: flex; gap: 8px; align-items: center; border-bottom: 1px solid #8884; }
+  #title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+  #status { color: #c60; padding: 0 10px; }
+  #list { flex: 1; overflow-y: auto; padding: 8px 10px; }
+  .msg { margin-bottom: 8px; padding: 6px 10px; border-radius: 10px; background: #8881; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg.own { margin-left: 24px; background: #4a90d926; }
+  .sender, .file { font-size: 12px; opacity: .7; }
+  .pending { opacity: .45; }
+  footer { border-top: 1px solid #8884; }
+  textarea { width: 100%; box-sizing: border-box; font: inherit; resize: vertical; }
+  .row { display: flex; gap: 6px; margin-top: 4px; }
+  #replyOut { white-space: pre-wrap; margin-top: 6px; }
+</style>
+</head>
+<body>
+  <header>
+    <span id="title"></span>
+    <select id="incoming" title="받은 메시지를 번역할 언어">
+      <option value="Korean">→ 한국어</option>
+      <option value="English">→ 영어</option>
+      <option value="Japanese">→ 일본어</option>
+      <option value="Simplified Chinese">→ 중국어 간체</option>
+    </select>
+  </header>
+  <div id="status"></div>
+  <div id="list"></div>
+  <footer>
+    <textarea id="reply" rows="2" placeholder="답장을 입력하고 Enter (줄바꿈은 Shift+Enter)"></textarea>
+    <div class="row">
+      <select id="outgoing" title="답장을 번역할 언어">
+        <option value="Simplified Chinese">→ 중국어 간체</option>
+        <option value="Japanese">→ 일본어</option>
+        <option value="Traditional Chinese">→ 중국어 번체</option>
+        <option value="English">→ 영어</option>
+      </select>
+      <button id="translate">번역</button>
+      <button id="copy" disabled>복사</button>
+    </div>
+    <div id="replyOut"></div>
+  </footer>
+  <script src="panel.js"></script>
+</body>
+</html>
